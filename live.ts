@@ -186,7 +186,7 @@ async function* relayStream(
 
     let body = ""
     try {
-      const transport = transportOptions(deps.spec, apiKey, deps.options)
+      const transport = transportOptions(deps.spec, apiKey, deps.options, deps.sessionID)
       for await (const delta of streamImage(transport, sourceUri, deps.fetchImpl)) {
         body += delta
         yield { type: "reasoning-delta", id: reasoningId, delta }
@@ -263,7 +263,7 @@ export function buildWrappedLanguage(original: LanguageModelV3, deps: LangDeps):
       }
       let body = ""
       try {
-        const transport = transportOptions(deps.spec, apiKey, deps.options)
+        const transport = transportOptions(deps.spec, apiKey, deps.options, deps.sessionID)
         for await (const delta of streamImage(transport, sourceUri, deps.fetchImpl)) {
           body += delta
         }

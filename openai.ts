@@ -17,6 +17,8 @@ export interface OpenAIClientOptions {
   readonly maxRetries?: number
   /** Base backoff delay in ms; doubles per retry. Default: 1200. */
   readonly retryDelayMs?: number
+  /** Extra provider-specific headers. */
+  readonly headers?: Readonly<Record<string, string>>
 }
 
 export const DEFAULT_MAX_RETRIES = 3
@@ -100,6 +102,7 @@ async function requestWithRetry(
       const response = await fetchImpl(opts.endpoint, {
         method: "POST",
         headers: {
+          ...opts.headers,
           "Content-Type": "application/json",
           Authorization: `Bearer ${opts.apiKey}`,
         },

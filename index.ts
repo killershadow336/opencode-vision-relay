@@ -198,7 +198,7 @@ export default Plugin.define({
           sessionID: event.sessionID,
           cache: state.cache,
           cacheSet,
-          analyze: async (dataUri) => analyzeImage(transportOptions(spec, apiKey, options), dataUri),
+          analyze: async (dataUri) => analyzeImage(transportOptions(spec, apiKey, options, event.sessionID), dataUri),
           log,
         })
 

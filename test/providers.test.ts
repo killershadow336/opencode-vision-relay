@@ -133,3 +133,26 @@ describe("helpers", () => {
     })
   })
 })
+describe("transportOptions — OpenCode Go", () => {
+  const build = (baseUrl: string, sessionID?: string) => {
+    const options = resolveOptions({ provider: "p", providers: { p: { type: "openai", baseUrl } } }, env())
+    return transportOptions(resolveProvider(options, env(), { log: noLog }), "sk", options, sessionID)
+  }
+
+  it("envía el session ID actual y un user agent propio", () => {
+    expect(build("https://opencode.ai/zen/go/v1", "ses_123").headers).toEqual({
+      "x-opencode-session": "ses_123",
+      "User-Agent": "opencode2-vision-relay",
+    })
+  })
+
+  it("usa un ID estable cuando no hay sesión", () => {
+    const first = build("https://opencode.ai/zen/go/v1").headers?.["x-opencode-session"]
+    expect(first).toBeTruthy()
+    expect(build("https://opencode.ai/zen/go/v1").headers?.["x-opencode-session"]).toBe(first)
+  })
+
+  it("no añade cabeceras a otros proveedores", () => {
+    expect(build("https://api.openai.com/v1", "ses_123").headers).toBeUndefined()
+  })
+})

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import type { OpenAIClientOptions } from "./openai.js"
@@ -130,13 +131,34 @@ export function resolveProvider(
   }
 }
 
+/** Used when the caller has no session (defensive aisdk path); stable while the plugin is loaded. */
+const FALLBACK_SESSION_ID = randomUUID()
+
+/** OpenCode Go needs a session ID for routing and a specific user agent. Other providers get nothing extra. */
+function goHeaders(endpoint: string, sessionID: string | undefined): Record<string, string> | undefined {
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    return undefined
+  }
+  if (url.hostname !== "opencode.ai" || !url.pathname.startsWith("/zen/go/")) return undefined
+  return {
+    "x-opencode-session": sessionID ?? FALLBACK_SESSION_ID,
+    "User-Agent": "opencode2-vision-relay",
+  }
+}
+
 /** Builds the transport options for the OpenAI-compatible client. */
 export function transportOptions(
   spec: ProviderSpec,
   apiKey: string,
   options: VisionRelayOptions,
+  sessionID?: string,
 ): OpenAIClientOptions {
+  const headers = goHeaders(spec.endpoint, sessionID)
   return {
+    ...(headers !== undefined ? { headers } : {}),
     model: spec.model,
     endpoint: spec.endpoint,
     apiKey,
