@@ -1,10 +1,8 @@
-import { Plugin } from "@opencode-ai/plugin"
-import type { ContentPart } from "@opencode-ai/ai"
-import type { Model } from "@opencode-ai/schema/model"
+import type { ModelInfoLike, ProviderInfoLike, VisionRelayPlugin } from "./opencode.js"
 import { readFile } from "node:fs/promises"
 import { appendFileSync } from "node:fs"
 import { analyzeImage } from "./openai.js"
-import { isImageMime } from "./images.js"
+import { hasImageParts, type RelayMessage } from "./images.js"
 import { buildWrappedLanguage } from "./live.js"
 import { resolveOptions, type VisionRelayOptions } from "./options.js"
 import { providerLabel, resolveProvider, transportOptions, type ProviderSpec } from "./providers.js"
@@ -20,6 +18,9 @@ interface RelayState {
 const CAPABILITIES_TTL_MS = 5 * 60_000
 
 const modelKey = (providerID: string, modelID: string): string => `${providerID}/${modelID}`
+
+const modelIDOf = (info: { readonly id?: string; readonly modelID?: string }): string | undefined =>
+  typeof info.modelID === "string" ? info.modelID : typeof info.id === "string" ? info.id : undefined
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -47,22 +48,32 @@ async function resolveApiKey(spec: ProviderSpec): Promise<string | undefined> {
   }
 }
 
-export default Plugin.define({
+const SECRET_OPTION_KEY = /^(api[-_]?key|.*[-_]?token|.*[-_]?secret|password|authorization|cookie|headers)$/i
+
+/** Recursively masks credentials before raw options are written to the debug trace. */
+function redactSecrets(value: unknown, depth = 0): unknown {
+  if (depth > 6) return "[truncated]"
+  if (Array.isArray(value)) return value.map((item) => redactSecrets(item, depth + 1))
+  if (value === null || typeof value !== "object") return value
+  const out: Record<string, unknown> = {}
+  for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = SECRET_OPTION_KEY.test(key) ? "[redacted]" : redactSecrets(inner, depth + 1)
+  }
+  return out
+}
+
+const visionRelayPlugin: VisionRelayPlugin = {
   id: "opencode.vision-relay",
   setup: async (ctx) => {
-    // Absolute trace path: the service process runs with stdout→/dev/null, and
-    // plugin options have been observed not always reaching resolveOptions at
-    // runtime (bun module cache). A fixed path keeps the trace observable.
-    const TRACE_PATH = "/home/killershadow/.config/opencode/vision-relay.trace.log"
+    const options = resolveOptions(ctx.options, process.env)
     const trace = (level: string, message: string): void => {
+      if (!options.debug) return
       try {
-        appendFileSync(TRACE_PATH, `${new Date().toISOString()} [${level}] ${message}\n`)
+        appendFileSync(options.debugLogFile, `${new Date().toISOString()} [${level}] ${message}\n`)
       } catch {
         /* best-effort */
       }
     }
-
-    const options = resolveOptions(ctx.options, process.env)
     const log = (level: "debug" | "error", message: string): void => {
       if (level === "error") console.warn(`[vision-relay] ${message}`)
       else if (options.debug) console.log(`[vision-relay] ${message}`)
@@ -75,11 +86,25 @@ export default Plugin.define({
 
     trace("info", `[boot] enabled=${options.enabled} debug=${options.debug}`)
     trace("info", `[boot] provider=${spec.type} model=${spec.model} endpoint=${spec.endpoint}`)
-    trace("info", `[boot] raw options: ${JSON.stringify(ctx.options)}`)
+    trace("info", `[boot] raw options: ${JSON.stringify(redactSecrets(ctx.options))}`)
 
     if (!options.enabled) {
       log("debug", "disabled via options.enabled=false")
       return
+    }
+
+    // Current OpenCode V2 exposes `ctx.model` / `ctx.provider`; early V2
+    // betas used `ctx.catalog.model` / `ctx.catalog.provider`. Support both so
+    // the plugin keeps working across V2 API revisions.
+    const listModels = async (): Promise<readonly ModelInfoLike[]> => {
+      if (typeof ctx.model?.list === "function") return (await ctx.model.list()).data ?? []
+      if (typeof ctx.catalog?.model?.list === "function") return (await ctx.catalog.model.list()).data ?? []
+      throw new Error("model.list() is not available in this OpenCode plugin API")
+    }
+    const listProviders = async (): Promise<readonly ProviderInfoLike[]> => {
+      if (typeof ctx.provider?.list === "function") return (await ctx.provider.list()).data ?? []
+      if (typeof ctx.catalog?.provider?.list === "function") return (await ctx.catalog.provider.list()).data ?? []
+      throw new Error("provider.list() is not available in this OpenCode plugin API")
     }
 
     const state: RelayState = {
@@ -101,12 +126,15 @@ export default Plugin.define({
     const loadCapabilities = async (force: boolean): Promise<void> => {
       if (!force && Date.now() - state.lastFetch < CAPABILITIES_TTL_MS) return
       try {
-        const result = await ctx.catalog.model.list()
-        for (const model of result.data) {
-          state.capabilities.set(modelKey(model.providerID, model.modelID), new Set(model.capabilities.input))
+        const models = await listModels()
+        for (const model of models) {
+          const modelID = modelIDOf(model)
+          if (typeof model.providerID !== "string" || modelID === undefined || modelID === "") continue
+          const input = model.capabilities?.input
+          state.capabilities.set(modelKey(model.providerID, modelID), new Set(Array.isArray(input) ? input : []))
         }
         state.lastFetch = Date.now()
-        log("debug", `loaded input capabilities for ${result.data.length} models`)
+        log("debug", `loaded input capabilities for ${models.length} models`)
       } catch (error) {
         log("error", `could not load model catalog: ${errorMessage(error)}`)
       }
@@ -122,9 +150,12 @@ export default Plugin.define({
     }
 
     /** Same rule but from a Model.Info (used by the aisdk.language hook, where capabilities are inline). */
-    const shouldProcessInfo = (info: Model.Info): boolean => {
-      if (options.alwaysProcessModels.has(info.modelID)) return true
-      if (options.skipModels.has(info.modelID)) return false
+    const shouldProcessInfo = (info: ModelInfoLike): boolean => {
+      const modelID = modelIDOf(info)
+      if (modelID !== undefined) {
+        if (options.alwaysProcessModels.has(modelID)) return true
+        if (options.skipModels.has(modelID)) return false
+      }
       const input = info.capabilities?.input
       if (input === undefined || input.length === 0) return options.processUnknownModels
       return !supportsVision(new Set(input))
@@ -135,8 +166,8 @@ export default Plugin.define({
     // the context hook must skip them to avoid analyzing images twice.
     const aisdkProviders = new Set<string>()
     try {
-      const providers = await ctx.catalog.provider.list()
-      for (const provider of providers.data) {
+      const providers = await listProviders()
+      for (const provider of providers) {
         if (typeof provider.package === "string" && provider.package.startsWith("aisdk:")) {
           aisdkProviders.add(provider.id)
         }
@@ -151,12 +182,9 @@ export default Plugin.define({
     const registration = await ctx.session.hook("context", async (event) => {
       // A failing hook fails the dispatch, so everything here is defensive.
       try {
-        const messages = event.messages as unknown as { content: ContentPart[] }[]
+        const messages = event.messages as unknown as RelayMessage[]
 
-        const hasImages = messages.some((message) =>
-          message.content.some((part) => part.type === "media" && isImageMime(part.mediaType)),
-        )
-        if (!hasImages) return
+        if (!hasImageParts(messages)) return
 
         if (!(await shouldProcess(event.model))) {
           log("debug", `model ${event.model.providerID}/${event.model.id} already supports images; not relaying`)
@@ -220,8 +248,9 @@ export default Plugin.define({
     const aisdkRegistration = await ctx.aisdk.hook("language", (input) => {
       try {
         if (input.language === undefined) return
+        const modelID = modelIDOf(input.model) ?? "unknown"
         if (!shouldProcessInfo(input.model)) {
-          log("debug", `aisdk model ${input.model.providerID}/${input.model.modelID} handles images natively; not wrapping`)
+          log("debug", `aisdk model ${input.model.providerID}/${modelID} handles images natively; not wrapping`)
           return
         }
         input.language = buildWrappedLanguage(input.language, {
@@ -231,10 +260,10 @@ export default Plugin.define({
           resolveApiKey: () => resolveApiKey(spec),
           cache: state.cache,
           cacheSet,
-          cacheNamespace: `aisdk:${input.model.providerID}/${input.model.modelID}`,
+          cacheNamespace: `aisdk:${input.model.providerID}/${modelID}`,
           log,
         })
-        log("debug", `wrapped aisdk model ${input.model.providerID}/${input.model.modelID} for live vision relay`)
+        log("debug", `wrapped aisdk model ${input.model.providerID}/${modelID} for live vision relay`)
       } catch (error) {
         log("error", `unexpected error in aisdk.language hook: ${errorMessage(error)}`)
       }
@@ -245,4 +274,6 @@ export default Plugin.define({
       await aisdkRegistration.dispose()
     }
   },
-})
+}
+
+export default visionRelayPlugin

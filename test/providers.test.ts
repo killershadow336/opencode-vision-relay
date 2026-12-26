@@ -3,6 +3,7 @@ import { resolveOptions } from "../options.js"
 import {
   DEFAULT_GEMINI_ENDPOINT,
   DEFAULT_OPENAI_ENDPOINT,
+  USER_AGENT,
   baseUrlToEndpoint,
   resolveProvider,
   transportOptions,
@@ -134,25 +135,110 @@ describe("helpers", () => {
   })
 })
 describe("transportOptions — OpenCode Go", () => {
-  const build = (baseUrl: string, sessionID?: string) => {
-    const options = resolveOptions({ provider: "p", providers: { p: { type: "openai", baseUrl } } }, env())
+  const build = (target: { baseUrl?: string; endpoint?: string }, sessionID?: string) => {
+    const options = resolveOptions({ provider: "p", providers: { p: { type: "openai", ...target } } }, env())
     return transportOptions(resolveProvider(options, env(), { log: noLog }), "sk", options, sessionID)
   }
 
-  it("envía el session ID actual y un user agent propio", () => {
-    expect(build("https://opencode.ai/zen/go/v1", "ses_123").headers).toEqual({
+  it.each([
+    "https://opencode.ai/zen/go/v1",
+    "https://opencode.ai/zen/go",
+    "https://opencode.ai/inference/go/v1",
+    "https://opencode.ai/inference/go",
+    "https://opencode.ai/inference/go/openai/v1",
+  ])("envía el session ID actual y un user agent propio a %s", (baseUrl) => {
+    expect(USER_AGENT).toMatch(/^opencode2-vision-relay\/\d+\.\d+\.\d+$/)
+    expect(build({ baseUrl }, "ses_123").headers).toEqual({
       "x-opencode-session": "ses_123",
-      "User-Agent": "opencode2-vision-relay",
+      "User-Agent": USER_AGENT,
+    })
+  })
+
+  it("también cubre un endpoint completo bajo /inference/go/", () => {
+    const target = { endpoint: "https://opencode.ai/inference/go/openai/v1/chat/completions" }
+    const headers = build(target, "ses_123").headers
+    expect(headers).toEqual({
+      "x-opencode-session": "ses_123",
+      "User-Agent": USER_AGENT,
     })
   })
 
   it("usa un ID estable cuando no hay sesión", () => {
-    const first = build("https://opencode.ai/zen/go/v1").headers?.["x-opencode-session"]
+    const first = build({ baseUrl: "https://opencode.ai/zen/go/v1" }).headers?.["x-opencode-session"]
     expect(first).toBeTruthy()
-    expect(build("https://opencode.ai/zen/go/v1").headers?.["x-opencode-session"]).toBe(first)
+    expect(build({ baseUrl: "https://opencode.ai/inference/go/v1" }).headers?.["x-opencode-session"]).toBe(first)
   })
 
-  it("no añade cabeceras a otros proveedores", () => {
-    expect(build("https://api.openai.com/v1", "ses_123").headers).toBeUndefined()
+  it.each([
+    "https://api.openai.com/v1",
+    "https://opencode.ai/inference/v1",
+    "https://opencode.ai/zen/v1",
+    "https://opencode.ai/zen/go-other/v1",
+    "https://opencode.ai.evil.test/zen/go/v1",
+    "https://opencode.ai.evil.test/inference/go/v1",
+    "https://evil.test/opencode.ai/inference/go/v1",
+  ])("no añade cabeceras a otros proveedores (%s)", (baseUrl) => {
+    expect(build({ baseUrl }, "ses_123").headers).toBeUndefined()
+  })
+})
+
+describe("transportOptions — cabeceras personalizadas", () => {
+  const buildSpec = (raw: Record<string, unknown>) => {
+    const options = resolveOptions(raw as never, env())
+    return { options, spec: resolveProvider(options, env(), { log: noLog }) }
+  }
+
+  it("fusiona cabeceras globales y del proveedor (las del proveedor ganan)", () => {
+    const { options, spec } = buildSpec({
+      provider: "p",
+      headers: { "X-Global": "g", "X-Both": "global" },
+      providers: {
+        p: {
+          type: "openai",
+          baseUrl: "https://api.example.test/v1",
+          headers: { "X-Provider": "p", "X-Both": "provider" },
+        },
+      },
+    })
+    expect(transportOptions(spec, "sk", options).headers).toEqual({
+      "X-Global": "g",
+      "X-Both": "provider",
+      "X-Provider": "p",
+    })
+  })
+
+  it("ignora cabeceras reservadas y valores que no son string", () => {
+    const { options, spec } = buildSpec({
+      provider: "p",
+      headers: {
+        Authorization: "Bearer evil",
+        "Content-Type": "text/plain",
+        Host: "evil.test",
+        "X-Ok": "1",
+        "X-Num": 2,
+      },
+      providers: { p: { type: "openai", baseUrl: "https://api.example.test/v1" } },
+    })
+    expect(transportOptions(spec, "sk", options).headers).toEqual({ "X-Ok": "1" })
+  })
+
+  it("combina cabeceras de OpenCode Go con las personalizadas", () => {
+    const { options, spec } = buildSpec({
+      provider: "opencode-go",
+      headers: { "X-Gateway": "gw" },
+      providers: {
+        "opencode-go": {
+          type: "openai",
+          baseUrl: "https://opencode.ai/inference/go/openai/v1",
+          headers: { "X-Custom": "c" },
+        },
+      },
+    })
+    expect(transportOptions(spec, "sk", options, "ses_1").headers).toEqual({
+      "x-opencode-session": "ses_1",
+      "User-Agent": USER_AGENT,
+      "X-Gateway": "gw",
+      "X-Custom": "c",
+    })
   })
 })

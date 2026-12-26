@@ -7,7 +7,7 @@ import type {
 import type { FetchLike } from "../openai.js"
 import { buildWrappedLanguage, collectFileImages, sanitizePrompt } from "../live.js"
 import { resolveOptions } from "../options.js"
-import { resolveProvider, type ProviderSpec } from "../providers.js"
+import { USER_AGENT, resolveProvider, type ProviderSpec } from "../providers.js"
 
 const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
@@ -217,5 +217,89 @@ describe("buildWrappedLanguage", () => {
       if (done) break
     }
     expect(fakeFetch).toHaveBeenCalledTimes(1)
+  })
+
+  describe("OpenCode Go — sessionID en las cabeceras", () => {
+    const goOptions = resolveOptions(
+      {
+        provider: "opencode-go",
+        providers: {
+          "opencode-go": {
+            type: "openai",
+            baseUrl: "https://opencode.ai/inference/go/openai/v1",
+            model: "glm-5.3-flash",
+            apiKeyEnv: "GO_KEY",
+          },
+        },
+      },
+      { GO_KEY: "sk-go" },
+    )
+    const goSpec = resolveProvider(goOptions, { GO_KEY: "sk-go" })
+
+    const goFetch = (calls: Array<{ url: string; headers: Record<string, string> }>) =>
+      vi.fn<FetchLike>(async (url, init) => {
+        calls.push({ url, headers: init!.headers as Record<string, string> })
+        const encoder = new TextEncoder()
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseChunk("captura de pantalla")))
+            controller.enqueue(encoder.encode(sseDone))
+            controller.close()
+          },
+        })
+        return new Response(body, { status: 200 })
+      })
+
+    it("pasa deps.sessionID a x-opencode-session en doStream", async () => {
+      const calls: Array<{ url: string; headers: Record<string, string> }> = []
+      const upstream = makeUpstream()
+      const wrapped = buildWrappedLanguage(upstream, {
+        options: goOptions,
+        spec: goSpec,
+        shouldProcess: true,
+        resolveApiKey: async () => "sk-go",
+        sessionID: "ses_live_stream",
+        fetchImpl: goFetch(calls),
+        log: noopLog,
+      })
+      const result = await wrapped.doStream({ prompt: promptWithImage })
+      const reader = result.stream.getReader()
+      while (true) {
+        const { done } = await reader.read()
+        if (done) break
+      }
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.url).toBe("https://opencode.ai/inference/go/openai/v1/chat/completions")
+      expect(calls[0]!.headers).toMatchObject({
+        "x-opencode-session": "ses_live_stream",
+        "User-Agent": USER_AGENT,
+        Authorization: "Bearer sk-go",
+      })
+      const upstreamOptions = (upstream.doStream as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+        prompt: LanguageModelV3Prompt
+      }
+      expect((upstreamOptions.prompt[1]!.content as Array<{ type: string }>)[1]).toMatchObject({ type: "text" })
+    })
+
+    it("pasa deps.sessionID a x-opencode-session en doGenerate", async () => {
+      const calls: Array<{ url: string; headers: Record<string, string> }> = []
+      const upstream = makeUpstream()
+      const wrapped = buildWrappedLanguage(upstream, {
+        options: goOptions,
+        spec: goSpec,
+        shouldProcess: true,
+        resolveApiKey: async () => "sk-go",
+        sessionID: "ses_live_generate",
+        fetchImpl: goFetch(calls),
+        log: noopLog,
+      })
+      await wrapped.doGenerate({ prompt: promptWithImage })
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.headers).toMatchObject({
+        "x-opencode-session": "ses_live_generate",
+        "User-Agent": USER_AGENT,
+      })
+      expect(upstream.doGenerate).toHaveBeenCalledTimes(1)
+    })
   })
 })

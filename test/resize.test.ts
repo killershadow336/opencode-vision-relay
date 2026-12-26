@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { PNG } from "pngjs"
 import * as jpeg from "jpeg-js"
-import type { ContentPart } from "@opencode-ai/ai"
+import type { ContentPart } from "../images.js"
 import { maybeResizeImage } from "../resize.js"
 import { resolveOptions } from "../options.js"
 import { relayImages } from "../relay.js"

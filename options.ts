@@ -1,4 +1,4 @@
-import type { PluginOptions } from "@opencode-ai/plugin"
+import type { PluginOptions } from "./opencode.js"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY_MS } from "./openai.js"
@@ -34,6 +34,8 @@ export interface VisionRelayOptions {
   readonly provider: string
   /** Named custom providers (endpoint/model/key). Overrides and extends the built-ins. */
   readonly providers: Readonly<Record<string, CustomProviderConfig>>
+  /** Extra HTTP headers sent to the active vision provider (e.g. gateway routing headers). */
+  readonly headers: Readonly<Record<string, string>>
   /** Overrides the active provider's model. Default: per provider (gemini-3.6-flash / gpt-4o / VISION_MODEL). */
   readonly model?: string
   /** Overrides the active provider's full OpenAI-compatible chat-completions endpoint. */
@@ -92,6 +94,20 @@ function stringSet(value: unknown): ReadonlySet<string> {
   return Array.isArray(value) ? new Set(value.filter((item): item is string => typeof item === "string")) : new Set()
 }
 
+const RESERVED_HEADERS = new Set(["authorization", "content-type", "content-length", "host"])
+
+function resolveHeaders(value: unknown): Readonly<Record<string, string>> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {}
+  const out: Record<string, string> = {}
+  for (const [rawKey, rawValue] of Object.entries(value as Record<string, unknown>)) {
+    const key = rawKey.trim()
+    if (key === "" || typeof rawValue !== "string") continue
+    if (RESERVED_HEADERS.has(key.toLowerCase())) continue
+    out[key] = rawValue
+  }
+  return out
+}
+
 function resolveProviders(value: unknown): Readonly<Record<string, CustomProviderConfig>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {}
   const out: Record<string, CustomProviderConfig> = {}
@@ -103,6 +119,7 @@ function resolveProviders(value: unknown): Readonly<Record<string, CustomProvide
       typeof cfg.maxTokens === "number" && Number.isFinite(cfg.maxTokens) && cfg.maxTokens >= 64
         ? cfg.maxTokens
         : undefined
+    const headers = resolveHeaders(cfg.headers)
     const item: CustomProviderConfig = {
       ...(type !== undefined ? { type } : {}),
       ...(optStr(cfg.model) !== undefined ? { model: optStr(cfg.model) } : {}),
@@ -112,6 +129,7 @@ function resolveProviders(value: unknown): Readonly<Record<string, CustomProvide
       ...(optStr(cfg.apiKeyFile) !== undefined ? { apiKeyFile: optStr(cfg.apiKeyFile) } : {}),
       ...(maxTokens !== undefined ? { maxTokens } : {}),
       ...(optStr(cfg.visionPrompt) !== undefined ? { visionPrompt: optStr(cfg.visionPrompt) } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
     }
     if (Object.keys(item).length > 0) out[name] = item
   }
@@ -123,6 +141,7 @@ export function resolveOptions(raw: PluginOptions, env: NodeJS.ProcessEnv): Visi
     enabled: bool(raw.enabled, true),
     provider: str(raw.provider, "gemini"),
     providers: resolveProviders(raw.providers),
+    headers: resolveHeaders(raw["headers"]),
     model: optStr(raw.model),
     endpoint: optStr(raw.endpoint),
     apiKeyEnv: optStr(raw.apiKeyEnv),

@@ -23,11 +23,31 @@ export interface OpenAIClientOptions {
 
 export const DEFAULT_MAX_RETRIES = 3
 export const DEFAULT_RETRY_DELAY_MS = 1200
+const MAX_RETRY_AFTER_MS = 60_000
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504])
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Parses an HTTP Retry-After header (seconds or HTTP date) into milliseconds, capped at 60s. */
+export function parseRetryAfterMs(value: string | null, now: number = Date.now()): number | undefined {
+  if (value === null) return undefined
+  const trimmed = value.trim()
+  if (trimmed === "") return undefined
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    return Math.min(Math.max(Math.round(Number(trimmed) * 1000), 0), MAX_RETRY_AFTER_MS)
+  }
+  const date = Date.parse(trimmed)
+  if (Number.isNaN(date)) return undefined
+  return Math.min(Math.max(date - now, 0), MAX_RETRY_AFTER_MS)
+}
+
+function isAbortError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("name" in error)) return false
+  const name = (error as { name?: unknown }).name
+  return name === "AbortError" || name === "TimeoutError"
+}
 
 /** Parses a single SSE `data:` JSON payload (already stripped of the prefix). */
 export function parseSseJson<T>(payload: string): T | undefined {
@@ -98,6 +118,7 @@ async function requestWithRetry(
   let lastError: Error | undefined
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let retryAfterMs: number | undefined
     try {
       const response = await fetchImpl(opts.endpoint, {
         method: "POST",
@@ -112,10 +133,17 @@ async function requestWithRetry(
       if (response.ok || !RETRYABLE_STATUSES.has(response.status)) return response
       lastResponse = response
       lastDetail = await response.text().catch(() => "")
+      retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"))
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error))
+      // Timeouts/aborts are not transient server hiccups: retrying would multiply the wait.
+      if (isAbortError(error)) break
     }
-    if (attempt < maxRetries) await sleep(baseDelay * 2 ** attempt)
+    if (attempt < maxRetries) {
+      // Exponential backoff with equal jitter; Retry-After wins when present.
+      const backoff = Math.round(baseDelay * 2 ** attempt * (0.5 + Math.random() * 0.5))
+      await sleep(retryAfterMs ?? backoff)
+    }
   }
 
   if (lastResponse !== undefined) {

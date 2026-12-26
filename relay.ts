@@ -1,5 +1,4 @@
-import type { ContentPart } from "@opencode-ai/ai"
-import { collectImageParts, type CollectedImage } from "./images.js"
+import { collectImageParts, isImageMedia, type CollectedImage, type ContentPart, type RelayMessage } from "./images.js"
 import type { VisionRelayOptions } from "./options.js"
 import { maybeResizeImage } from "./resize.js"
 
@@ -48,6 +47,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function descriptionOf(part: ContentPart): string | undefined {
+  const metadata = part.metadata
+  if (typeof metadata !== "object" || metadata === null) return undefined
+  const description = (metadata as Record<string, unknown>).description
+  return typeof description === "string" ? description : undefined
+}
+
 export function buildAnalysisPart(index: number, body: string, description?: string): ContentPart {
   const header = description === undefined ? "" : `Descripción del usuario: ${description}\n`
   const text = `[IMAGE ${index} ANALYSIS]\n${header}${body.trim()}\n[/IMAGE ${index} ANALYSIS]`
@@ -60,13 +66,14 @@ export function buildErrorPart(index: number, error: unknown): ContentPart {
 }
 
 /** Replaces every image media part with a plain-text notice. Used when the vision provider is unavailable. */
-export function replaceMediaWithNotice(messages: { content: ContentPart[] }[], notice: string): number {
+export function replaceMediaWithNotice(messages: RelayMessage[], notice: string): number {
   let replaced = 0
   for (const message of messages) {
+    if (!Array.isArray(message.content)) continue
     message.content = message.content.map((part) => {
-      if (part.type !== "media" || !part.mediaType.toLowerCase().startsWith("image/")) return part
+      if (!isImageMedia(part)) return part
       replaced++
-      return { type: "text", text: notice }
+      return { type: "text", text: notice } satisfies ContentPart
     })
   }
   return replaced
@@ -78,7 +85,7 @@ export function replaceMediaWithNotice(messages: { content: ContentPart[] }[], n
  * Never throws: errors become per-image notices so the downstream (possibly
  * text-only) model is never left with a raw image part.
  */
-export async function relayImages(messages: { content: ContentPart[] }[], ctx: RelayContext): Promise<RelayStats> {
+export async function relayImages(messages: RelayMessage[], ctx: RelayContext): Promise<RelayStats> {
   const { options, analyze, log } = ctx
   const collected = collectImageParts(messages)
   if (collected.length === 0) return EMPTY_STATS
@@ -88,10 +95,16 @@ export async function relayImages(messages: { content: ContentPart[] }[], ctx: R
 
   for (const [position, image] of collected.entries()) {
     const index = position + 1
-    const description =
-      image.part.metadata && typeof image.part.metadata.description === "string"
-        ? image.part.metadata.description
-        : undefined
+    const description = descriptionOf(image.part)
+
+    if (image.dataUri === "") {
+      stats.failed++
+      replacements.set(
+        image,
+        buildErrorPart(index, new Error("no se pudo leer la imagen (fuente remota o formato no soportado)")),
+      )
+      continue
+    }
 
     if (image.byteSize > options.maxImageBytes) {
       stats.tooLarge++
@@ -135,7 +148,7 @@ export async function relayImages(messages: { content: ContentPart[] }[], ctx: R
     const replacement = replacements.get(image)
     const message = messages[image.messageIndex]
     if (replacement === undefined || message === undefined) continue
-    if (image.partIndex < message.content.length) {
+    if (Array.isArray(message.content) && image.partIndex < message.content.length) {
       message.content[image.partIndex] = replacement
     }
   }

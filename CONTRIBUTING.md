@@ -20,18 +20,27 @@ npm install
 | Comando | Qué hace |
 | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` — solo chequea tipos |
-| `npm test` | Vitest — suite completa (relay, providers, resize, live) |
+| `npm test` | Vitest — suite completa (relay, providers, resize, live, plugin) |
 | `npm run build` | `tsc -p tsconfig.build.json` → `dist/` (JS + `.d.ts`) |
 | `npm pack --dry-run` | Previsualiza el tarball de publicación |
 | `npm publish` | Publica en el registro (corre `prepack` antes) |
 
 Con cualquier cambio de `.ts`: **`npm run build` antes de probar el plugin** en
-OpenCode (apuntando a `dist/index.js` o a `index.ts` directamente).
+OpenCode. Para cargarlo en local, apunta `plugins` al **directorio** del repo
+(OpenCode lee su `package.json` y resuelve `exports` → `dist/index.js`):
+
+```jsonc
+{ "plugins": [{ "package": "C:/ruta/a/opencode-vision-relay", "options": {} }] }
+```
 
 ## Arquitectura
 
 ```
-index.ts      → entrypoint: registra hooks de contexto + aisdk.language
+index.ts      → entrypoint: plugin `{ id, setup }` + hooks de contexto + aisdk.language
+                (API actual: ctx.model / ctx.provider / ctx.session / ctx.aisdk;
+                 fallback a ctx.catalog de betas tempranas de V2)
+opencode.ts   → tipos estructurales del contrato de plugins de OpenCode V2
+                (sin dependencia runtime de @opencode/plugin)
 live.ts       → wrapper defensivo de streaming para modelos text-only AI SDK
                 (en opencode actual nunca recibe imágenes; el hook de contexto
                 hace el relay siempre)
@@ -40,7 +49,8 @@ options.ts    → parseo/validación de opciones (resolveOptions)
 providers.ts  → resuelve el proveedor activo (gemini/openai/personalizados) + transportOptions
 openai.ts     → transporte genérico OpenAI-compatible (analyze/stream, retries, tiempo)
 resize.ts     → downscale de PNG/JPEG (área-average) antes de enviar
-images.ts     → helpers de data URIs / bytes
+images.ts     → tipos estructurales de mensajes/partes + extracción de media parts
+                (Media.Asset actual y forma plana antigua) / data URIs / bytes
 image-libs.d.ts → tipos para pngjs y jpeg-js
 test/         → suites de Vitest por módulo
 ```
@@ -73,8 +83,11 @@ Solo se tocan `openai.ts`/`providers.ts` si quieres **otro tipo de transporte**
 ## Pruebas
 
 Las suites están en `test/`. Añade casos para tu cambio y ejecuta `npm test`.
-Prepárate para que `prepack` (clean → build → test) pase en cada publicación:
-si no pasa, no se empaqueta.
+Vitest 5 requiere Node **22.12+** para desarrollar (el runtime del plugin sigue
+siendo compatible con Node ≥ 20). `npm audit` debe quedar en **0
+vulnerabilidades**; las únicas dependencias de producción son `jpeg-js` y
+`pngjs`. Prepárate para que `prepack` (clean → build → test) pase en cada
+publicación: si no pasa, no se empaqueta.
 
 ## Publicar una versión
 
@@ -86,7 +99,7 @@ git push origin main --tags
 npm publish          # interactivo: pide tu security key (2FA WebAuthn) del registro
 ```
 
-- `prepack` corre `clean && build && test` antes de empaquetar (45+ casos).
+- `prepack` corre `clean && build && test` antes de empaquetar (75+ casos).
 - La publicación es **interactiva**: se hace desde tu terminal y es normal que
   npm te pida confirmar con tu security key/passkey (Bitwarden, Windows Hello,
   YubiKey…).
@@ -98,12 +111,24 @@ npm publish          # interactivo: pide tu security key (2FA WebAuthn) del regi
   OpenCode (proveedor, modelo, nº de imágenes, aciertos de caché). Nunca
   imprime claves.
 - Para problemas de carga del plugin, reinicia el servicio
-  (`opencode2 service restart`) y revisa el log del servidor.
+  (`opencode service restart`), revisa el log del servidor y comprueba con
+  `opencode api get /api/plugin` que aparezca `opencode.vision-relay`.
 
 ## Notas de mantenimiento
 
-- El `pluginId` es `opencode.vision-relay`; `@opencode-ai/plugin` se mantiene
-  clavado a la versión del CLI con la que se prueba (`0.0.0-next-17444`).
+- El `pluginId` es `opencode.vision-relay`. El plugin implementa el contrato
+  actual de OpenCode V2 (probado con OpenCode **2.6.7**; `@opencode/plugin` 2.x)
+  mediante tipos estructurales locales en `opencode.ts`. No hay dependencia de
+  runtime de `@opencode/plugin`: el host solo necesita el objeto `{ id, setup }`
+  exportado. Si OpenCode cambia el contrato, actualiza `opencode.ts` + tests y
+  vuelve a hacer la prueba real antes de publicar.
+- El código tolera betas tempranas de V2 (`ctx.catalog` y media parts
+  `{ type: "media", mediaType, data }`) mediante detección en runtime. No es
+  una API soportada oficialmente; si una beta futura rompe algo, no se garantiza
+  fix.
+- OpenCode V1 (`@opencode-ai/plugin` 1.x) no está soportado: sus hooks y la
+  forma de los mensajes son distintos. Soportarlo requeriría un adaptador V1
+  separado.
 - Las claves solo se leen de `process.env` o del archivo de respaldo
   (`~/.config/opencode/*.key`); nunca hardcodear una key en el código ni en los
   tests.

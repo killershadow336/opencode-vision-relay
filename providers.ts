@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import type { OpenAIClientOptions } from "./openai.js"
@@ -28,6 +29,21 @@ export const DEFAULT_OPENAI_API_KEY_FILE = join(homedir(), ".config", "opencode"
 /** Sensible generic default for the "openai" family; users normally override with `model`. */
 export const DEFAULT_OPENAI_MODEL = "gpt-4o"
 
+function readPackageVersion(): string {
+  for (const relativePath of ["../package.json", "./package.json"]) {
+    try {
+      const parsed = JSON.parse(readFileSync(new URL(relativePath, import.meta.url), "utf8")) as { version?: unknown }
+      if (typeof parsed.version === "string" && parsed.version !== "") return parsed.version
+    } catch {
+      /* try the next location (source tree vs compiled dist/) */
+    }
+  }
+  return "unknown"
+}
+
+/** User-Agent identifying this plugin (OpenCode Go asks clients to identify themselves). */
+export const USER_AGENT = `opencode2-vision-relay/${readPackageVersion()}`
+
 /** Fully-resolved settings for the active vision provider (no `undefined` left). */
 export interface ProviderSpec {
   readonly type: ProviderType
@@ -37,6 +53,8 @@ export interface ProviderSpec {
   readonly apiKeyFile: string
   readonly maxTokens: number
   readonly visionPrompt: string
+  /** Extra HTTP headers for this provider (global options merged with provider overrides). */
+  readonly headers: Readonly<Record<string, string>>
 }
 
 /** Raw entry accepted under `options.providers.<name>`. All fields optional. */
@@ -49,6 +67,7 @@ export interface CustomProviderConfig {
   readonly apiKeyFile?: string
   readonly maxTokens?: number
   readonly visionPrompt?: string
+  readonly headers?: Readonly<Record<string, string>>
 }
 
 /** Human-readable label for logs/notices. */
@@ -76,6 +95,7 @@ function defaultSpecFor(type: ProviderType, options: VisionRelayOptions, env: No
       apiKeyFile: DEFAULT_OPENAI_API_KEY_FILE,
       maxTokens: options.maxTokens,
       visionPrompt: options.visionPrompt ?? DEFAULT_VISION_PROMPT,
+      headers: options.headers,
     }
   }
   return {
@@ -86,6 +106,7 @@ function defaultSpecFor(type: ProviderType, options: VisionRelayOptions, env: No
     apiKeyFile: DEFAULT_API_KEY_FILE,
     maxTokens: options.maxTokens,
     visionPrompt: options.visionPrompt ?? DEFAULT_VISION_PROMPT,
+    headers: options.headers,
   }
 }
 
@@ -128,11 +149,22 @@ export function resolveProvider(
     apiKeyFile: cfg.apiKeyFile ?? options.apiKeyFile ?? defaults.apiKeyFile,
     maxTokens: cfg.maxTokens ?? options.maxTokens,
     visionPrompt: cfg.visionPrompt ?? options.visionPrompt ?? defaults.visionPrompt,
+    headers: { ...options.headers, ...(cfg.headers ?? {}) },
   }
 }
 
 /** Used when the caller has no session (defensive aisdk path); stable while the plugin is loaded. */
 const FALLBACK_SESSION_ID = randomUUID()
+
+/**
+ * Hosts/paths of the OpenCode Go API. Go is served on opencode.ai under
+ * `/zen/go/...` (console gateway) and `/inference/go/...` (documented base URL,
+ * including the `/inference/go/openai/...` OpenAI-compatible path).
+ */
+function isOpenCodeGoEndpoint(url: URL): boolean {
+  if (url.hostname !== "opencode.ai") return false
+  return url.pathname.startsWith("/zen/go/") || url.pathname.startsWith("/inference/go/")
+}
 
 /** OpenCode Go needs a session ID for routing and a specific user agent. Other providers get nothing extra. */
 function goHeaders(endpoint: string, sessionID: string | undefined): Record<string, string> | undefined {
@@ -142,10 +174,10 @@ function goHeaders(endpoint: string, sessionID: string | undefined): Record<stri
   } catch {
     return undefined
   }
-  if (url.hostname !== "opencode.ai" || !url.pathname.startsWith("/zen/go/")) return undefined
+  if (!isOpenCodeGoEndpoint(url)) return undefined
   return {
     "x-opencode-session": sessionID ?? FALLBACK_SESSION_ID,
-    "User-Agent": "opencode2-vision-relay",
+    "User-Agent": USER_AGENT,
   }
 }
 
@@ -156,9 +188,9 @@ export function transportOptions(
   options: VisionRelayOptions,
   sessionID?: string,
 ): OpenAIClientOptions {
-  const headers = goHeaders(spec.endpoint, sessionID)
+  const headers: Record<string, string> = { ...(goHeaders(spec.endpoint, sessionID) ?? {}), ...spec.headers }
   return {
-    ...(headers !== undefined ? { headers } : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
     model: spec.model,
     endpoint: spec.endpoint,
     apiKey,
