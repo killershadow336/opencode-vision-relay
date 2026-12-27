@@ -1,5 +1,7 @@
 # Contributing / Desarrollo
 
+**Español** · [English](CONTRIBUTING.en.md)
+
 Documentación para quien clona el repo, quiere tocar el plugin o publicar una
 versión nueva. Para **usar** el plugin, mira el [`README.md`](README.md).
 

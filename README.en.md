@@ -1,9 +1,9 @@
 # opencode2-vision-relay
 
-[![npm version](https://img.shields.io/npm/v/opencode2-vision-relay?label=npm&logo=npm)](https://www.npmjs.com/package/opencode2-vision-relay)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![OpenCode V2](https://img.shields.io/badge/OpenCode-V2-111111)](https://opencode.ai/)
+[![npm version](https://badgen.net/npm/v/opencode2-vision-relay)](https://www.npmjs.com/package/opencode2-vision-relay)
+[![License: MIT](https://badgen.net/npm/license/opencode2-vision-relay)](LICENSE)
+[![Node.js >= 20](https://badgen.net/badge/Node.js/%3E%3D20/339933)](https://nodejs.org/)
+[![OpenCode V2](https://badgen.net/badge/OpenCode/V2/111111)](https://opencode.ai/)
 
 [Español](README.md) · **English**
 
@@ -440,7 +440,7 @@ MIT — see [LICENSE](LICENSE).
 
 Want to test more deeply, report a bug, or publish a new version?
 Tests (`npm test`), typecheck, build, architecture, and release process are in
-[`CONTRIBUTING.md`](https://github.com/killershadow336/opencode-vision-relay/blob/main/CONTRIBUTING.md).
+[`CONTRIBUTING.en.md`](https://github.com/killershadow336/opencode-vision-relay/blob/main/CONTRIBUTING.en.md).
 
 ---
 
